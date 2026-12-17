@@ -8,7 +8,7 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 object Config {
-    const val BOARD_TOP = 0.185
+    const val BOARD_TOP = 0.165
     const val BOARD_BOTTOM = 0.84
     const val SAT_MIN = 0.45
     const val VAL_MIN = 0.45
