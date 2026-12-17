@@ -8,34 +8,32 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 object Config {
-    const val BOARD_TOP = 0.185       // ignore screen above this fraction (header); low enough to see a lifted ball
-    const val BOARD_BOTTOM = 0.84     // ignore screen below this fraction (buttons, ad)
+    const val BOARD_TOP = 0.185
+    const val BOARD_BOTTOM = 0.84
     const val SAT_MIN = 0.45
     const val VAL_MIN = 0.45
     const val COLOR_TOL = 45.0
 
-    // Hidden ("?") balls are drawn as flat dark-purple discs. This is their colour.
-    // If your theme draws them differently, change these three numbers.
     const val HIDDEN_R = 63
     const val HIDDEN_G = 49
     const val HIDDEN_B = 111
-    const val HIDDEN_TOL = 26.0          // how close a pixel must be to count as a "?" disc
-    const val HIDDEN_COLOR_TOL = 32.0    // colour-clustering tolerance on boards with hidden balls
+    const val HIDDEN_TOL = 26.0
+    const val HIDDEN_COLOR_TOL = 32.0
 
-    const val MAX_REPLANS = 6         // give up if the board keeps differing from the plan
-    const val RELAUNCH_WAIT_MS = 6000L // AUTO mode: time for the game to load after reopening
-    // Tap timing / re-read frequency now lives in Speed.kt (adjustable in the app).
+    const val MAX_REPLANS = 6
+    const val RELAUNCH_WAIT_MS = 6000L
+
 }
 
 class Board(
-    val state: List<List<Int>>,          // each tube, bottom -> top. -1 = hidden ("?") ball
-    val taps: List<Pair<Int, Int>>,      // tap point per tube
+    val state: List<List<Int>>,
+    val taps: List<Pair<Int, Int>>,
     val palette: List<IntArray>,
-    val safe: Pair<Int, Int>,            // harmless point to tap for focus
+    val safe: Pair<Int, Int>,
     val cap: Int,
-    val balanced: Boolean,               // colour counts look sane (see assignColors)
-    val hasHidden: Boolean,              // at least one "?" ball is on the board
-    val selected: Int = -1               // tube whose top ball is lifted (selected), or -1
+    val balanced: Boolean,
+    val hasHidden: Boolean,
+    val selected: Int = -1
 )
 
 private class Slot(val x: Double, val y: Double, val cols: List<IntArray?>)
@@ -43,10 +41,8 @@ private class Slot(val x: Double, val y: Double, val cols: List<IntArray?>)
 object Vision {
     private class Comp(val x0: Int, val y0: Int, val x1: Int, val y1: Int)
 
-    /** Top edge of a row of tubes (y) and the x of each tube's rim. */
     private class Rim(val top: Int, val xs: List<Double>)
 
-    /** rgb == null means a hidden "?" ball. */
     private class Ball(val cx: Double, val cy: Double, val rgb: IntArray?)
 
     private class Tube {
@@ -55,10 +51,6 @@ object Vision {
         var cx = 0.0
     }
 
-    /**
-     * @param capHint tube capacity seen earlier in this level (0 = unknown). Keeps the
-     *                capacity right even when no tube is full any more.
-     */
     fun read(bmp: Bitmap, capHint: Int = 0): Board? {
         val bw = bmp.width
         val bh = bmp.height
@@ -67,10 +59,6 @@ object Vision {
         return readPixels(pix, bw, bh, capHint)
     }
 
-    /**
-     * The big yellow/orange "Next" button on the level-complete screen, or null if that screen
-     * isn't showing. Returns the tap point.
-     */
     fun findNext(bmp: Bitmap): Pair<Int, Int>? {
         val bw = bmp.width
         val bh = bmp.height
@@ -125,39 +113,35 @@ object Vision {
 
     fun readPixels(pix: IntArray, bw: Int, bh: Int, capHint: Int = 0): Board? {
         val found = findComponents(pix, bw, bh)
-        val all = ArrayList<Pair<Comp, Boolean>>()   // component, isHidden
+        val all = ArrayList<Pair<Comp, Boolean>>()
         for (c in found.first) all.add(Pair(c, false))
         for (c in found.second) all.add(Pair(c, true))
         if (all.isEmpty()) return null
 
-        // Ball diameter = median width of the tall-ish blobs. Tube caps / lids are flat
-        // (wider than tall) so they must not take part in this.
         val tall = all.filter { (c, _) -> (c.y1 - c.y0) >= 0.8 * (c.x1 - c.x0) }
         if (tall.isEmpty()) return null
         val d = median(tall.map { (c, _) -> (c.x1 - c.x0).toDouble() })
 
-        // --- balls (a blob may contain several touching balls stacked) ---
         val balls = ArrayList<Ball>()
         for ((c, isHidden) in all) {
             val cw = (c.x1 - c.x0).toDouble()
             val chh = (c.y1 - c.y0).toDouble()
             if (cw < 0.75 * d || cw > 1.3 * d) continue
-            // A real ball (or stack) is at least about one ball tall. The orange cap / lid
-            // that appears on a finished tube is a thin flat strip, so it is dropped here.
+
             if (chh < 0.8 * d) continue
-            // floor(x + 0.25): a stack with a bit of junk stuck on top still counts correctly.
+
             val n = max(1, floor(chh / d + 0.25).toInt())
             val per = chh / n
             val pitch = if (per in 0.9 * d..1.12 * d) per else d
             val cx = (c.x0 + c.x1) / 2.0
             for (k in 0 until n) {
-                // Balls sit on the tube bottom, so count up from the bottom of the blob.
+
                 val cy = c.y1 - (k + 0.5) * pitch
                 val rgb = if (isHidden) null else sampleColor(pix, bw, bh, cx, cy, d)
                 balls.add(Ball(cx, cy, rgb))
             }
         }
-        // --- a selected ball floats just above its tube: keep it out of the row/tube grouping ---
+
         val lifted = ArrayList<Ball>()
         val rims = findRims(pix, bw, bh, d)
         if (rims.isNotEmpty()) {
@@ -172,7 +156,6 @@ object Vision {
         }
         if (balls.isEmpty()) return null
 
-        // --- rows by y (stacks are contiguous, so a big gap = new row) ---
         balls.sortBy { it.cy }
         val rowsB = ArrayList<ArrayList<Ball>>()
         for (b in balls) {
@@ -183,7 +166,6 @@ object Vision {
             }
         }
 
-        // --- tubes by x inside each row ---
         val rows = ArrayList<List<Tube>>()
         for (rb in rowsB) {
             rb.sortBy { it.cx }
@@ -201,7 +183,7 @@ object Vision {
             }
             for (t in tubes) {
                 t.cx = t.xs.average()
-                t.balls.sortBy { it.cy }   // top -> bottom
+                t.balls.sortBy { it.cy }
             }
             rows.add(tubes)
         }
@@ -212,7 +194,6 @@ object Vision {
         }
         if (defaultGap == Double.MAX_VALUE) defaultGap = d * 1.6
 
-        // --- add empty tubes (rows are centred on the screen) ---
         val wHalf = bw / 2.0
         val slots = ArrayList<List<Slot>>()
         for (r in rows) {
@@ -233,7 +214,6 @@ object Vision {
             slots.add(row)
         }
 
-        // --- the lifted ball still belongs to its tube (it is that tube's top ball) ---
         var selected = -1
         for (b in lifted) {
             var bestRow = -1
@@ -266,7 +246,6 @@ object Vision {
             selected = flat
         }
 
-        // --- flatten + colour ids ---
         val taps = ArrayList<Pair<Int, Int>>()
         val raw = ArrayList<IntArray?>()
         val shape = ArrayList<Int>()
@@ -281,8 +260,8 @@ object Vision {
         val assigned = assignColors(known, cap, hasHidden, raw.size)
         val ids = assigned.first
         val state = ArrayList<List<Int>>()
-        var k = 0      // position in raw
-        var ki = 0     // position among the known (coloured) balls
+        var k = 0
+        var ki = 0
         for (n in shape) {
             val tube = ArrayList<Int>()
             for (j in 0 until n) {
@@ -300,9 +279,6 @@ object Vision {
         return Board(state, taps, assigned.second, safe, cap, assigned.third, hasHidden, selected)
     }
 
-    // ---------------------------------------------------------------------
-    // Selected-ball detection: the lifted ball hovers just above the rim of its tube.
-
     private fun isLav(p: Int): Boolean {
         val r = (p shr 16) and 0xFF
         val g = (p shr 8) and 0xFF
@@ -315,7 +291,6 @@ object Vision {
         return v >= 0.40 && v <= 0.90 && sat >= 0.10 && sat <= 0.42
     }
 
-    /** The straight top edge of each tube's glass: a lavender horizontal line about one tube wide. */
     private fun findRims(pix: IntArray, bw: Int, bh: Int, d: Double): List<Rim> {
         val yStart = (bh * 0.10).toInt()
         val yEnd = (bh * Config.BOARD_BOTTOM).toInt()
@@ -336,7 +311,7 @@ object Vision {
                 }
             }
             if (xs.isNotEmpty()) {
-                if (y - lastHitY > 6) out.add(Rim(y, xs))   // first line of a new rim
+                if (y - lastHitY > 6) out.add(Rim(y, xs))
                 lastHitY = y
             }
             y += 2
@@ -353,8 +328,6 @@ object Vision {
         return false
     }
 
-    // ---------------------------------------------------------------------
-    /** Returns (coloured blobs, hidden "?" disc blobs). */
     private fun findComponents(pix: IntArray, bw: Int, bh: Int): Pair<List<Comp>, List<Comp>> {
         val s = 4
         val w = bw / s
@@ -385,7 +358,7 @@ object Vision {
                 val hg = g - Config.HIDDEN_G
                 val hb = b - Config.HIDDEN_B
                 if (hr * hr + hg * hg + hb * hb <= tol2) {
-                    maskH[y * w + x] = true      // a "?" disc: never a coloured ball
+                    maskH[y * w + x] = true
                     continue
                 }
                 val mx = max(r, max(g, b))
@@ -397,7 +370,43 @@ object Vision {
                 }
             }
         }
-        return Pair(blobs(maskC, w, h, y0, y1, s), blobs(maskH, w, h, y0, y1, s))
+        val cleanH = openMask(maskH, w, h, 2)
+        return Pair(blobs(maskC, w, h, y0, y1, s), blobs(cleanH, w, h, y0, y1, s))
+    }
+
+    private fun openMask(mask: BooleanArray, w: Int, h: Int, r: Int): BooleanArray {
+        val eroded = BooleanArray(w * h)
+        for (y in r until h - r) {
+            for (x in r until w - r) {
+                var all = true
+                loop@ for (dy in -r..r) {
+                    val base = (y + dy) * w
+                    for (dx in -r..r) {
+                        if (!mask[base + x + dx]) {
+                            all = false
+                            break@loop
+                        }
+                    }
+                }
+                eroded[y * w + x] = all
+            }
+        }
+        val out = BooleanArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                if (!eroded[y * w + x]) continue
+                for (dy in -r..r) {
+                    val ny = y + dy
+                    if (ny < 0 || ny >= h) continue
+                    for (dx in -r..r) {
+                        val nx = x + dx
+                        if (nx < 0 || nx >= w) continue
+                        out[ny * w + nx] = true
+                    }
+                }
+            }
+        }
+        return out
     }
 
     private fun blobs(mask: BooleanArray, w: Int, h: Int, y0: Int, y1: Int, s: Int): List<Comp> {
@@ -458,7 +467,6 @@ object Vision {
         return if (n % 2 == 1) s[n / 2] else (s[n / 2 - 1] + s[n / 2]) / 2
     }
 
-    /** Median colour of a small patch, offset away from the white highlight. */
     private fun sampleColor(
         pix: IntArray, bw: Int, bh: Int, cx: Double, cy: Double, d: Double
     ): IntArray {
@@ -517,13 +525,6 @@ object Vision {
         return Pair(ids, pal)
     }
 
-    /**
-     * Colour ids for the visible balls.
-     *
-     * Normal board: try big -> small tolerances; the right one gives exactly `cap` balls per colour.
-     * Board with hidden balls: colour counts can't be checked that way (most balls are unseen), so
-     * use a fixed tolerance and only check that nothing is over-full / over-numerous.
-     */
     private fun assignColors(
         colors: List<IntArray>, cap: Int, hasHidden: Boolean, totalBalls: Int
     ): Triple<List<Int>, List<IntArray>, Boolean> {
