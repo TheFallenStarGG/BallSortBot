@@ -50,3 +50,18 @@ solved, wait a few seconds, press Home, kill the game's process and reopen it.
 The bot recognises the yellow "Next" button on the "Great!" screen. It ends a level as soon as
 that screen appears (so the dimmed board isn't misread as "Colours unclear"), and in AUTO it taps
 Next - after the game reopens (KILL AD) or straight away (KILL AD off).
+
+## Shizuku mode (fully in the background)
+Pick **Shizuku** in the app. The bot then runs the game on a hidden virtual display, so it
+keeps playing while you use the phone for something else (or with the screen off).
+
+1. Install Shizuku, enable Developer options > Wireless debugging, and start Shizuku from its app.
+2. In this app: choose Shizuku mode, tap *Allow Shizuku permission*, pick the game app.
+3. Tap *Start background service*, then SOLVE / AUTO from the app, the notification buttons, or
+   the optional floating panel. Allow notifications when asked.
+4. If Shizuku isn't running or allowed, the bot falls back to Accessibility (game must be on screen).
+
+Shizuku must be restarted after every reboot. Source layout: `BotEngine` (game loop),
+`Backend` (+ `AccessibilityBackend`, `ShizukuBackend`), `DisplayUserService` (runs as shell via
+Shizuku: virtual display, screenshots, taps), `BotService` / `BotForegroundService` (hosts),
+`ControlPanel` (floating buttons), `Notifier`.
