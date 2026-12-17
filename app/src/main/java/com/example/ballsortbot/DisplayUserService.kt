@@ -315,10 +315,14 @@ class DisplayUserService : IUserService.Stub() {
             sys.isAccessible = true
             sys.setBoolean(at, true)
         }
-        val ctx = atClass.getMethod("getSystemContext").invoke(at) as Context
-        val f = Class.forName("android.app.ContextImpl").getDeclaredField("mOpPackageName")
-        f.isAccessible = true
-        f.set(ctx, SHELL_PACKAGE)
+        val sys = atClass.getMethod("getSystemContext").invoke(at) as Context
+        try {
+            val f = Class.forName("android.app.ContextImpl").getDeclaredField("mOpPackageName")
+            f.isAccessible = true
+            f.set(sys, SHELL_PACKAGE)
+        } catch (t: Throwable) {
+        }
+        val ctx = ShellContext(sys)
         baseContext = ctx
         return ctx
     }
