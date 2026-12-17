@@ -36,7 +36,7 @@ import kotlin.math.abs
 
 class BotService : AccessibilityService() {
 
-    private enum class Res { DONE, FAILED, STOPPED }
+    private enum class Res { DONE, FAILED, STOPPED, RESTART }
     private class Look(val shotOk: Boolean, val board: Board?, val next: Pair<Int, Int>? = null)
 
     private val main = Handler(Looper.getMainLooper())
@@ -66,6 +66,8 @@ class BotService : AccessibilityService() {
     @Volatile private var lastPkg: String? = null
 
     private val logBuf = StringBuilder()
+    private val maxRestarts = 12
+    private val maxHiddenMoves = 150
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -391,9 +393,21 @@ class BotService : AccessibilityService() {
 
     private fun session(dry: Boolean, auto: Boolean, pkg: String?) {
         var fails = 0
-        do {
+        var restarts = 0
+        while (true) {
+            if (cancel) break
             val res = playLevel(dry)
             if (dry || cancel || res == Res.STOPPED) break
+            if (res == Res.RESTART) {
+                restarts++
+                if (restarts > maxRestarts) {
+                    say("Giving up after $maxRestarts restarts (see LOG)")
+                    return
+                }
+                say("Unsolvable - restarting the level ($restarts/$maxRestarts)...")
+                if (!restartLevel(pkg)) return
+                continue
+            }
             if (res == Res.FAILED) {
 
                 fails++
@@ -406,6 +420,7 @@ class BotService : AccessibilityService() {
                 continue
             }
             fails = 0
+            restarts = 0
             if (killAds) {
                 val target = pkg ?: detectGamePackage()
                 if (target == null) {
@@ -427,8 +442,96 @@ class BotService : AccessibilityService() {
                 sleepCancelable(1500)
                 lookStable(0, Speeds.get(this), 6, 1000, true)
             }
-        } while (auto && !cancel)
+            if (!auto || cancel) break
+        }
         if (cancel) say("Stopped")
+    }
+
+    private fun restartLevel(pkg: String?): Boolean {
+        val sp = Speeds.get(this)
+        val bmp = captureHidden(sp.shotDelayMs)
+        if (bmp == null) {
+            say("Screenshot failed")
+            return false
+        }
+        val pt = findRestartButton(bmp)
+            ?: Pair((bmp.width * 0.27).toInt(), (bmp.height * 0.875).toInt())
+        log("restart button at ${pt.first},${pt.second}")
+        say("Tapping restart level...")
+        tap(pt.first, pt.second, sp.tapMs)
+        sleepCancelable(maxOf(2000L, sp.adWaitMs))
+        if (cancel) return true
+        if (killAds) {
+            val target = pkg ?: detectGamePackage()
+            if (target == null) {
+                say("Don't know which app to restart - pick it in the BallSort app")
+                return false
+            }
+            if (!restartGame(target)) return false
+            say("Waiting for the game to load...")
+            sleepCancelable(Config.RELAUNCH_WAIT_MS)
+        } else {
+            sleepCancelable(1500)
+        }
+        return true
+    }
+
+    private fun findRestartButton(bmp: Bitmap): Pair<Int, Int>? {
+        val bw = bmp.width
+        val bh = bmp.height
+        val y0 = (bh * 0.80).toInt()
+        val y1 = (bh * 0.93).toInt()
+        val rows = y1 - y0
+        if (rows <= 0) return null
+        val pix = IntArray(bw * rows)
+        bmp.getPixels(pix, 0, bw, 0, y0, bw, rows)
+        val cc = IntArray(bw)
+        val ys = LongArray(bw)
+        var y = 0
+        while (y < rows) {
+            var x = 0
+            while (x < bw) {
+                val p = pix[y * bw + x]
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                if (b >= 190 && r <= 110 && g in 60..170 && b - r >= 110) {
+                    cc[x]++
+                    ys[x] += y.toLong()
+                }
+                x += 2
+            }
+            y += 2
+        }
+        var start = -1
+        var last = -1
+        var gap = 0
+        var x = 0
+        while (x <= bw) {
+            val on = x < bw && cc[x] >= 8
+            if (on) {
+                if (start < 0) start = x
+                last = x
+                gap = 0
+            } else if (start >= 0) {
+                gap += 2
+                if (gap > 8 || x >= bw) {
+                    val width = last - start
+                    if (width >= bw * 0.12 && width <= bw * 0.30) {
+                        var n = 0L
+                        var sy = 0L
+                        for (i in start..last) {
+                            n += cc[i]
+                            sy += ys[i]
+                        }
+                        if (n > 0) return Pair((start + last) / 2, y0 + (sy / n).toInt())
+                    }
+                    start = -1
+                }
+            }
+            x += 2
+        }
+        return null
     }
 
     private fun restartGame(pkg: String): Boolean {
@@ -530,6 +633,7 @@ class BotService : AccessibilityService() {
         var focused = false
         val visited = HashSet<String>()
         var deselects = 0
+        var hiddenMoves = 0
 
         while (!cancel) {
             sp = Speeds.get(this)
@@ -590,6 +694,11 @@ class BotService : AccessibilityService() {
                     sleepCancelable(600)
                     focused = true
                 }
+                hiddenMoves++
+                if (hiddenMoves > maxHiddenMoves) {
+                    say("Too many moves without finishing")
+                    return Res.RESTART
+                }
                 say("Hidden level ($hid left) - thinking...")
                 log(HiddenPlanner.describe(board.state, board.cap))
                 visited.add(Solver.canonical(board.state))
@@ -603,7 +712,7 @@ class BotService : AccessibilityService() {
                 }
                 if (mv == null) {
                     say("Stuck - no new move to try")
-                    return Res.FAILED
+                    return Res.RESTART
                 }
                 log("hidden-level move: ${mv[0] + 1}>${mv[1] + 1}")
                 say("Move ${mv[0] + 1} > ${mv[1] + 1} ($hid hidden)")
@@ -627,7 +736,7 @@ class BotService : AccessibilityService() {
                     val sol = Solver.solve(board.state, board.cap)
                     if (sol == null) {
                         say("No solution found")
-                        return Res.FAILED
+                        return Res.RESTART
                     }
                     plan = sol
                     idx = 0
