@@ -30,7 +30,7 @@ object HiddenPlanner {
         budgetMs: Long = 8000L
     ): List<IntArray> {
         val legal = Solver.legalMoves(state, cap, true)
-        if (legal.isEmpty()) return emptyList()
+        if (legal.size <= 1) return legal
         val prior = legal.sortedByDescending { score(state, it) }
         val pool = buildPool(state, cap) ?: return prior
 
