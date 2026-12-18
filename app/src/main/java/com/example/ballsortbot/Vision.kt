@@ -41,7 +41,7 @@ private class Slot(val x: Double, val y: Double, val cols: List<IntArray?>)
 object Vision {
     private class Comp(val x0: Int, val y0: Int, val x1: Int, val y1: Int)
 
-    private class Rim(val top: Int, val xs: List<Double>)
+    private class Rim(val top: Int, val xs: MutableList<Double>)
 
     private class Ball(val cx: Double, val cy: Double, val rgb: IntArray?)
 
@@ -311,7 +311,14 @@ object Vision {
                 }
             }
             if (xs.isNotEmpty()) {
-                if (y - lastHitY > 6) out.add(Rim(y, xs))
+                if (y - lastHitY > 6 || out.isEmpty()) {
+                    out.add(Rim(y, ArrayList(xs)))
+                } else {
+                    // Same rim, next row: the rim's curved top edge is narrower than its body, so a
+                    // tube can be missed on the first row. Merge in tubes seen on the following rows.
+                    val cur = out[out.size - 1].xs
+                    for (nx in xs) if (cur.none { abs(it - nx) < 0.2 * d }) cur.add(nx)
+                }
                 lastHitY = y
             }
             y += 2
