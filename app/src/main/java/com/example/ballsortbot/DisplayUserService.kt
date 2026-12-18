@@ -41,6 +41,7 @@ class DisplayUserService : IUserService.Stub() {
         const val F_OWN_FOCUS = 16384
         const val F_DEVICE_DISPLAY_GROUP = 32768
         const val SHELL_PACKAGE = "com.android.shell"
+        const val QUIET_MS = 70L
     }
 
     private val lock = Any()
@@ -55,6 +56,13 @@ class DisplayUserService : IUserService.Stub() {
     private var injectMethod: Method? = null
     private var displayIdMethod: Method? = null
     private var injectTried = false
+
+    // Animation settling: while a settle() call is waiting, each new frame is compared (on a coarse
+    // grid over the board area) with the previous one to see whether anything is still moving.
+    @Volatile private var settling = false
+    @Volatile private var moved = false
+    @Volatile private var lastMotionAt = 0L
+    private var prevSamples: IntArray? = null
 
     @Volatile private var shown = -1
     @Volatile private var error = ""
@@ -207,6 +215,68 @@ class DisplayUserService : IUserService.Stub() {
             } catch (e: Throwable) {
             }
             latest = img
+            if (settling) noteFrame(img)
+        }
+    }
+
+    /** Caller must hold frameLock. */
+    private fun noteFrame(img: Image) {
+        try {
+            val plane = img.planes[0]
+            val buf = plane.buffer
+            val w = img.width
+            val h = img.height
+            val stride = plane.rowStride
+            val step = 16
+            val y0 = (h * 0.16).toInt()
+            val y1 = (h * 0.84).toInt()
+            val cols = w / step
+            val rows = (y1 - y0) / step
+            val n = cols * rows
+            val cur = IntArray(n)
+            var i = 0
+            for (r in 0 until rows) {
+                val rowBase = (y0 + r * step) * stride
+                for (c in 0 until cols) {
+                    cur[i++] = buf.getInt(rowBase + c * step * 4)
+                }
+            }
+            val prev = prevSamples
+            if (prev != null && prev.size == n) {
+                var diff = 0
+                for (k in 0 until n) if (cur[k] != prev[k]) diff++
+                if (diff >= 3) {
+                    moved = true
+                    lastMotionAt = SystemClock.uptimeMillis()
+                }
+            }
+            prevSamples = cur
+        } catch (e: Throwable) {
+        }
+    }
+
+    override fun settle(minMs: Long, maxMs: Long): Boolean {
+        val start = SystemClock.uptimeMillis()
+        synchronized(frameLock) {
+            prevSamples = null
+            moved = false
+            lastMotionAt = 0L
+            val img = latest
+            if (img != null) noteFrame(img)   // seed the comparison with what is on screen now
+            settling = true
+        }
+        try {
+            while (true) {
+                val now = SystemClock.uptimeMillis()
+                val elapsed = now - start
+                // Never earlier than minMs. After that: done once nothing has moved for QUIET_MS (or if
+                // nothing moved at all); if a ball is still moving, keep waiting up to maxMs.
+                if (elapsed >= minMs && (!moved || now - lastMotionAt >= QUIET_MS)) return true
+                if (elapsed >= maxMs) return false
+                Thread.sleep(8)
+            }
+        } finally {
+            settling = false
         }
     }
 
