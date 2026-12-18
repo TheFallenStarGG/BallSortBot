@@ -30,7 +30,7 @@ class BotEngine(private val ctx: Context, private val host: Host) {
     @Volatile private var active: Backend? = null
 
     private val logBuf = StringBuilder()
-    private val maxRestarts = 12
+    private val maxRestarts = 40
     private val maxHiddenMoves = 150
 
     fun logText(): String = synchronized(logBuf) { logBuf.toString() }
@@ -245,18 +245,16 @@ class BotEngine(private val ctx: Context, private val host: Host) {
         bk().tap(pt.first, pt.second, sp.tapMs)
         sleepCancelable(maxOf(2000L, sp.adWaitMs))
         if (cancel) return true
-        if (killAds) {
-            val target = pkg ?: bk().gamePackage()
-            if (target == null) {
-                say("Don't know which app to restart - pick it in the BallSort app")
-                return false
-            }
-            if (!restartGame(target)) return false
-            say("Waiting for the game to load...")
-            sleepCancelable(Config.RELAUNCH_WAIT_MS)
-        } else {
-            sleepCancelable(1500)
+        // Restarting a level shows an ad, so always close and reopen the game afterwards
+        // (independent of the KILL AD switch, which is about the end-of-level ad).
+        val target = pkg ?: bk().gamePackage()
+        if (target == null) {
+            say("Don't know which app to restart - pick it in the BallSort app")
+            return false
         }
+        if (!restartGame(target)) return false
+        say("Waiting for the game to load...")
+        sleepCancelable(Config.RELAUNCH_WAIT_MS)
         return true
     }
 
@@ -331,14 +329,20 @@ class BotEngine(private val ctx: Context, private val host: Host) {
 
     private fun look(capHint: Int, sp: Speed): Look {
         val bmp = bk().capture(sp.shotDelayMs) ?: return Look(false, null)
+        // One copy of the frame's pixels shared by both readers (a full-size frame is several MB).
+        val bw = bmp.width
+        val bh = bmp.height
+        val pix = IntArray(bw * bh)
+        bmp.getPixels(pix, 0, bw, 0, 0, bw, bh)
+        bmp.recycle()
         val board = try {
-            Vision.read(bmp, capHint)
+            Vision.readPixels(pix, bw, bh, capHint)
         } catch (e: Exception) {
             log("read error: " + e)
             null
         }
         val next = try {
-            Vision.findNext(bmp)
+            Vision.findNextPixels(pix, bw, bh)
         } catch (e: Exception) {
             null
         }
@@ -429,6 +433,28 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                     continue
                 }
                 return fail(Why.BOARD, "Colours unclear - use DRY to check")
+            }
+
+            if (!dry && Solver.legalMoves(board.state, board.cap, true).isEmpty()) {
+                // No legal move at all. Confirm with a fresh look first: a ball that is mid-animation
+                // can briefly look like a dead end.
+                sleepCancelable(1000)
+                val chk = look(levelCap, sp)
+                if (!chk.shotOk) return fail(Why.SCREENSHOT, "Screenshot failed")
+                if (chk.next != null) {
+                    say("Level finished")
+                    return Res.DONE
+                }
+                val cb = chk.board ?: return fail(Why.BOARD, "Board unreadable while checking for a dead end")
+                if (cb.balanced && cb.selected < 0 && !Solver.isSolved(cb.state, cb.cap) &&
+                    Solver.legalMoves(cb.state, cb.cap, true).isEmpty()
+                ) {
+                    say("No moves left - restarting")
+                    log("dead end: no legal moves")
+                    return Res.RESTART
+                }
+                board = cb
+                continue
             }
 
             var projected: List<List<Int>>
