@@ -31,6 +31,34 @@ class BotEngine(private val ctx: Context, private val host: Host) {
 
     private val logBuf = StringBuilder()
     private val maxRestarts = 40
+
+    // Adaptive pacing: if a tap is ever lost (the game ignores taps during animations), every later
+    // tap in a blind batch is off by one. After such a miss we verify more often and wait longer, then
+    // speed back up gradually while everything keeps working.
+    private var batchCap = Int.MAX_VALUE
+    private var slow = 0
+    private var goodStreak = 0
+
+    private fun onMiss(sp: Speed, why: String) {
+        batchCap = (minOf(batchCap, sp.verifyEvery) / 2).coerceAtLeast(1)
+        slow = minOf(slow + 1, 3)
+        goodStreak = 0
+        log("missed tap ($why) - verifying every $batchCap move(s), +${slow * 40}ms between taps")
+    }
+
+    private fun onGood(sp: Speed, moves: Int) {
+        goodStreak += moves
+        if (goodStreak >= 16) {
+            goodStreak = 0
+            if (slow > 0) slow-- else if (batchCap < sp.verifyEvery) batchCap = minOf(sp.verifyEvery, batchCap * 2)
+        }
+    }
+
+    /** Time for the animation after a move: longer when several balls moved at once. */
+    private fun moveWait(sp: Speed, mv: IntArray?): Long {
+        val balls = if (mv == null) 1 else mv[2].coerceAtLeast(1)
+        return sp.moveWaitMs + slow * 80L + (balls - 1) * (sp.moveWaitMs / 3)
+    }
     private val maxHiddenMoves = 150
 
     fun logText(): String = synchronized(logBuf) { logBuf.toString() }
@@ -167,6 +195,9 @@ class BotEngine(private val ctx: Context, private val host: Host) {
         }
         active = use
         log("=== start dry=$dry auto=$auto killAds=$killAds game=$pkg backend=${use.kind} ===")
+        batchCap = Int.MAX_VALUE
+        slow = 0
+        goodStreak = 0
 
         var fails = 0
         var restarts = 0
@@ -375,7 +406,7 @@ class BotEngine(private val ctx: Context, private val host: Host) {
         val a = board.taps[mv[0]]
         val b = board.taps[mv[1]]
         if (!bk().tap(a.first, a.second, sp.tapMs)) return false
-        Thread.sleep(sp.tapGapMs)
+        Thread.sleep(sp.tapGapMs + slow * 40L)
         return bk().tap(b.first, b.second, sp.tapMs)
     }
 
@@ -394,6 +425,8 @@ class BotEngine(private val ctx: Context, private val host: Host) {
         val visited = HashSet<String>()
         var deselects = 0
         var hiddenMoves = 0
+        var lastMv: IntArray? = null
+        var lastDone = 0
 
         while (!cancel) {
             sp = Speeds.get(ctx)
@@ -403,6 +436,7 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                 deselects = 0
             } else if (!dry) {
                 deselects++
+                if (deselects == 1) onMiss(sp, "ball left selected")
                 if (deselects > 5) return fail(Why.OTHER, "Can't put the selected ball back")
                 say("Ball left selected - putting it back...")
                 log("lifted ball in tube ${board.selected + 1}; putting it back (try $deselects)")
@@ -495,6 +529,7 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                 log("hidden-level move: ${mv[0] + 1}>${mv[1] + 1}")
                 say("Move ${mv[0] + 1} > ${mv[1] + 1} ($hid hidden)")
                 if (cancel) break
+                lastMv = mv
                 if (!doMove(board, mv, sp)) return fail(Why.TAP, "Tap failed")
                 projected = Solver.applyMove(board.state, mv)
             } else {
@@ -502,6 +537,7 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                     if (plan.isNotEmpty()) {
                         replans++
                         log("board differs from the plan - replanning ($replans)")
+                        onMiss(sp, "board differs from the plan")
                         if (replans > Config.MAX_REPLANS) return fail(Why.BOARD, "Lost track of the board")
                     }
                     val sol = Solver.solve(board.state, board.cap)
@@ -525,24 +561,28 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                     }
                 } else {
                     replans = 0
+                    onGood(sp, lastDone)
                 }
 
                 projected = board.state
                 var done = 0
-                while (idx < plan.size && done < sp.verifyEvery && !cancel) {
+                val batch = minOf(sp.verifyEvery, batchCap)
+                while (idx < plan.size && done < batch && !cancel) {
                     val mv = plan[idx]
                     say("Move ${idx + 1}/${plan.size}")
+                    lastMv = mv
                     if (!doMove(board, mv, sp)) return fail(Why.TAP, "Tap failed")
                     projected = Solver.applyMove(projected, mv)
                     idx++
                     done++
-                    if (idx < plan.size && done < sp.verifyEvery) Thread.sleep(sp.moveWaitMs)
+                    if (idx < plan.size && done < batch) Thread.sleep(moveWait(sp, mv))
                 }
+                lastDone = done
                 if (cancel) break
                 expected = Solver.canonical(projected)
             }
 
-            Thread.sleep(sp.moveWaitMs)
+            Thread.sleep(moveWait(sp, lastMv))
             val lk = look(levelCap, sp)
             if (!lk.shotOk) return fail(Why.SCREENSHOT, "Screenshot failed")
             val nb = lk.board
