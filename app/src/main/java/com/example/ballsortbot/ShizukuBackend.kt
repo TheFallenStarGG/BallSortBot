@@ -37,7 +37,8 @@ class ShizukuBackend(private val ctx: Context) : Backend {
                 gameUp = false
                 say("Creating the virtual display...")
                 val size = displaySize()
-                val id = svc.createDisplay(size.first, size.second, ctx.resources.displayMetrics.densityDpi)
+                val dpi = (ctx.resources.displayMetrics.densityDpi * DISPLAY_SCALE).toInt().coerceAtLeast(100)
+                val id = svc.createDisplay(size.first, size.second, dpi)
                 if (id < 0) return "Couldn't create the virtual display: " + svc.lastError()
             }
             if (!gameUp) {
@@ -139,8 +140,15 @@ class ShizukuBackend(private val ctx: Context) : Backend {
     private fun displaySize(): Pair<Int, Int> {
         val wm = ctx.getSystemService(WindowManager::class.java)
         val b = wm.maximumWindowMetrics.bounds
-        val w = minOf(b.width(), b.height())
-        val h = maxOf(b.width(), b.height())
+        // Smaller virtual display = much less GPU/CPU work for the phone. The dpi is scaled by the
+        // same factor, so the game lays out exactly as on the full-size screen, just fewer pixels.
+        val w = (minOf(b.width(), b.height()) * DISPLAY_SCALE).toInt() and 1.inv()
+        val h = (maxOf(b.width(), b.height()) * DISPLAY_SCALE).toInt() and 1.inv()
         return Pair(w, h)
+    }
+
+    companion object {
+        /** 1.0 = full screen size. Lower is lighter on the phone; ~0.5 is the lowest the board reader handles well. */
+        const val DISPLAY_SCALE = 0.6
     }
 }
