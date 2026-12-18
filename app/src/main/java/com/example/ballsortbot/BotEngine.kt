@@ -1,5 +1,6 @@
 package com.example.ballsortbot
 
+import android.os.SystemClock
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
@@ -58,6 +59,45 @@ class BotEngine(private val ctx: Context, private val host: Host) {
     private fun moveWait(sp: Speed, mv: IntArray?): Long {
         val balls = if (mv == null) 1 else mv[2].coerceAtLeast(1)
         return sp.moveWaitMs + slow * 80L + (balls - 1) * (sp.moveWaitMs / 3)
+    }
+
+    /**
+     * Wait for a move's ball animation to finish. With Shizuku the screen is watched, so we continue as
+     * soon as nothing moves any more (and wait longer than the preset if a big pour is still running).
+     * Otherwise (or if watching fails) this is the plain fixed wait.
+     */
+    private fun waitForMove(sp: Speed, mv: IntArray?) {
+        val full = moveWait(sp, mv)
+        if (!bk().canSettle) {
+            Thread.sleep(full)
+            return
+        }
+        val t0 = SystemClock.uptimeMillis()
+        val ok = bk().settle(full * 7 / 10, full * 2)   // never below 70% of the preset's wait
+        if (!ok) {
+            val rest = full - (SystemClock.uptimeMillis() - t0)
+            if (rest > 0) Thread.sleep(rest)
+        }
+    }
+
+    /** After reopening the game: carry on as soon as the board is readable instead of a fixed sleep. */
+    private fun waitForGame(maxMs: Long) {
+        val sp = Speeds.get(ctx)
+        val t0 = SystemClock.uptimeMillis()
+        sleepCancelable(2000L)
+        while (!cancel && SystemClock.uptimeMillis() - t0 < maxMs) {
+            val lk = look(0, sp)
+            val nx = lk.next
+            if (nx != null) {
+                say("Level complete - tapping Next...")
+                bk().tap(nx.first, nx.second, sp.tapMs)
+                sleepCancelable(1800)
+                continue
+            }
+            val b = lk.board
+            if (lk.shotOk && b != null && b.balanced && b.selected < 0) return
+            sleepCancelable(600)
+        }
     }
     private val maxHiddenMoves = 150
 
@@ -219,6 +259,22 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                 }
                 continue
             }
+            if (res == Res.FAILED && auto && why == Why.BOARD && fails >= 1) {
+                // Second unreadable-board failure in a row: more retries won't help - restart the level.
+                restarts++
+                if (restarts > maxRestarts) {
+                    say("Giving up after $maxRestarts restarts (see LOG)")
+                    host.alert("Restart limit reached", lastStatus)
+                    return
+                }
+                say("Board unreadable - restarting the level ($restarts/$maxRestarts)...")
+                if (!restartLevel(pkg)) {
+                    host.alert("Couldn't restart the level", lastStatus)
+                    return
+                }
+                fails = 0
+                continue
+            }
             if (res == Res.FAILED) {
                 fails++
                 if (!auto || fails > 3) {
@@ -249,8 +305,7 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                 }
                 if (auto) {
                     say("Waiting for the game to load...")
-                    sleepCancelable(Config.RELAUNCH_WAIT_MS)
-                    lookStable(0, Speeds.get(ctx), 6, 1000, true)
+                    waitForGame(Config.RELAUNCH_WAIT_MS + 6000L)
                 }
             } else if (auto) {
                 say("Next level soon...")
@@ -285,7 +340,7 @@ class BotEngine(private val ctx: Context, private val host: Host) {
         }
         if (!restartGame(target)) return false
         say("Waiting for the game to load...")
-        sleepCancelable(Config.RELAUNCH_WAIT_MS)
+        waitForGame(Config.RELAUNCH_WAIT_MS + 4000L)
         return true
     }
 
@@ -466,6 +521,13 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                     board = rb
                     continue
                 }
+                if (idx > 0 || hiddenMoves > 0 || lastDone > 0) {
+                    // We already made moves on this level and the board still won't add up (a ball is
+                    // stuck lifted or hidden, or taps got out of step). Waiting won't fix it - restart.
+                    say("Board is stuck - restarting the level")
+                    log("board still unbalanced mid-level (a ball is missing/hidden) - restarting")
+                    return Res.RESTART
+                }
                 return fail(Why.BOARD, "Colours unclear - use DRY to check")
             }
 
@@ -575,14 +637,14 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                     projected = Solver.applyMove(projected, mv)
                     idx++
                     done++
-                    if (idx < plan.size && done < batch) Thread.sleep(moveWait(sp, mv))
+                    if (idx < plan.size && done < batch) waitForMove(sp, mv)
                 }
                 lastDone = done
                 if (cancel) break
                 expected = Solver.canonical(projected)
             }
 
-            Thread.sleep(moveWait(sp, lastMv))
+            waitForMove(sp, lastMv)
             val lk = look(levelCap, sp)
             if (!lk.shotOk) return fail(Why.SCREENSHOT, "Screenshot failed")
             val nb = lk.board
