@@ -41,4 +41,13 @@ interface Backend {
     fun restartGame(pkg: String, pause: (Long) -> Unit, log: (String) -> Unit): String?
 
     fun problem(): String
+
+    /** True if settle() can tell when on-screen animation has finished. */
+    val canSettle: Boolean get() = false
+
+    /**
+     * Wait until the screen stops moving. Returns true when it settled, false if it was still moving
+     * after maxMs (or the backend can't tell). Never returns before minMs.
+     */
+    fun settle(minMs: Long, maxMs: Long): Boolean = false
 }
