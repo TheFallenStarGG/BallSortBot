@@ -108,6 +108,17 @@ class ShizukuBackend(private val ctx: Context) : Backend {
         }
     }
 
+    override val canSettle: Boolean get() = true
+
+    override fun settle(minMs: Long, maxMs: Long): Boolean {
+        val svc = ShizukuLink.current() ?: return false
+        return try {
+            svc.settle(minMs, maxMs)
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     override fun restartGame(pkg: String, pause: (Long) -> Unit, log: (String) -> Unit): String? {
         val svc = ShizukuLink.connect(ctx, 12000L) ?: return "Shizuku service is gone - press SOLVE again"
         return try {
