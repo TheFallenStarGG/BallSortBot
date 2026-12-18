@@ -30,11 +30,16 @@ object Solver {
             var run = 1
             while (run < src.size && src[src.size - 1 - run] == col) run++
             val uniform = run == src.size
+            var emptyTried = false
             for (j in state.indices) {
                 if (i == j) continue
                 val dst = state[j]
                 if (dst.isNotEmpty() && dst.last() != col) continue
                 if (dst.isEmpty() && uniform) continue   // pointless
+                if (dst.isEmpty()) {
+                    if (emptyTried) continue             // empty tubes are interchangeable: try one
+                    emptyTried = true
+                }
                 val room = cap - dst.size
                 if (room <= 0) continue
                 if (run > room && !partial) continue
