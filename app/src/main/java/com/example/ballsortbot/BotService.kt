@@ -9,11 +9,6 @@ import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 
-/**
- * Accessibility backend host. Owns the floating panel (on the real screen) and a BotEngine.
- * The Shizuku mode is hosted by BotForegroundService instead; this service is then only
- * used as an optional fallback.
- */
 class BotService : AccessibilityService(), BotEngine.Host, ControlPanel.Actions {
 
     companion object {
@@ -39,7 +34,7 @@ class BotService : AccessibilityService(), BotEngine.Host, ControlPanel.Actions 
         syncPanel()
     }
 
-    /** The on-screen panel belongs to the Accessibility backend only (Shizuku has its own). */
+    
     private fun syncPanel() {
         val want = BackendPrefs.get(this) == BackendKind.ACCESSIBILITY
         if (want && panel == null) {
@@ -73,13 +68,11 @@ class BotService : AccessibilityService(), BotEngine.Host, ControlPanel.Actions 
         return super.onUnbind(intent)
     }
 
-    // ---- used by AccessibilityBackend -------------------------------------------------
-
     private fun usable(p: String?): Boolean =
         p != null && p != packageName && p != "com.android.systemui" &&
             !p.contains("inputmethod") && !p.contains("launcher")
 
-    /** Package of the app currently on screen (ignores this app, system UI, keyboards, launchers). */
+    
     fun foregroundPackage(): String? {
         val p = rootInActiveWindow?.packageName?.toString()
         if (usable(p)) return p
@@ -108,14 +101,14 @@ class BotService : AccessibilityService(), BotEngine.Host, ControlPanel.Actions 
         performGlobalAction(GLOBAL_ACTION_HOME)
     }
 
-    // ---- BotEngine.Host ------------------------------------------------------------
-
     override fun status(text: String) {
         lastStatus = text
+        StarBus.setStatus(text)
         panel?.setStatus(text)
     }
 
     override fun running(on: Boolean) {
+        StarBus.setRunning(on)
         if (!on) setOverlayVisible(true)
     }
 
@@ -128,8 +121,6 @@ class BotService : AccessibilityService(), BotEngine.Host, ControlPanel.Actions 
     override fun alert(title: String, text: String) {
         Notifier.alert(this, title, text)
     }
-
-    // ---- ControlPanel.Actions -----------------------------------------------------------
 
     override fun solve() = engine.start(false, false)
     override fun auto() = engine.start(false, true)
