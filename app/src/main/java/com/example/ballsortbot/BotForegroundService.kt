@@ -13,11 +13,6 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
 
-/**
- * Hosts the bot for the Shizuku backend. Being a foreground service keeps the app process (and
- * with it the Shizuku user service that owns the virtual display) alive while the screen is off or
- * another app is in front. Controlled from the notification buttons, the app, or the optional panel.
- */
 class BotForegroundService : Service(), BotEngine.Host, ControlPanel.Actions {
 
     companion object {
@@ -113,7 +108,7 @@ class BotForegroundService : Service(), BotEngine.Host, ControlPanel.Actions {
         }
     }
 
-    /** The on-screen panel is optional in Shizuku mode (the notification buttons do the same). */
+    
     private fun syncPanel() {
         val want = BackendPrefs.panelEnabled(this) && Settings.canDrawOverlays(this)
         if (want && panel == null) {
@@ -127,15 +122,14 @@ class BotForegroundService : Service(), BotEngine.Host, ControlPanel.Actions {
         }
     }
 
-    /** Called by BotService while it takes a fallback screenshot, so the panel isn't in the picture. */
+    
     fun setPanelVisibleForCapture(visible: Boolean) {
         panel?.setVisibleForCapture(visible)
     }
 
-    // ---- BotEngine.Host ------------------------------------------------------------
-
     override fun status(text: String) {
         lastStatus = text
+        StarBus.setStatus(text)
         panel?.setStatus(text)
         main.post {
             val wait = 800L - (SystemClock.uptimeMillis() - lastNotifyMs)
@@ -150,6 +144,7 @@ class BotForegroundService : Service(), BotEngine.Host, ControlPanel.Actions {
     }
 
     override fun running(on: Boolean) {
+        StarBus.setRunning(on)
         if (!on) panel?.setVisibleForCapture(true)
     }
 
@@ -161,8 +156,6 @@ class BotForegroundService : Service(), BotEngine.Host, ControlPanel.Actions {
     override fun alert(title: String, text: String) {
         Notifier.alert(this, title, text)
     }
-
-    // ---- ControlPanel.Actions -----------------------------------------------------------
 
     override fun solve() = engine.start(false, false)
     override fun auto() = engine.start(false, true)
