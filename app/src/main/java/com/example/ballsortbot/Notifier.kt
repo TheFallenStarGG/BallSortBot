@@ -19,10 +19,10 @@ object Notifier {
 
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        val status = NotificationChannel(CHANNEL_STATUS, "Bot running", NotificationManager.IMPORTANCE_LOW)
+        val status = NotificationChannel(CHANNEL_STATUS, "Nova is playing", NotificationManager.IMPORTANCE_LOW)
         status.setShowBadge(false)
         nm.createNotificationChannel(status)
-        val alert = NotificationChannel(CHANNEL_ALERT, "Bot alerts", NotificationManager.IMPORTANCE_HIGH)
+        val alert = NotificationChannel(CHANNEL_ALERT, "Nova needs you", NotificationManager.IMPORTANCE_HIGH)
         nm.createNotificationChannel(alert)
     }
 
@@ -49,14 +49,15 @@ object Notifier {
     }
 
     private fun act(ctx: Context, label: String, act: String, code: Int): Notification.Action {
-        val icon = Icon.createWithResource(ctx, android.R.drawable.ic_media_play)
+        val icon = Icon.createWithResource(ctx, R.drawable.ic_star_notify)
         return Notification.Action.Builder(icon, label, serviceAction(ctx, act, code)).build()
     }
 
     fun status(ctx: Context, text: String): Notification {
         val b = Notification.Builder(ctx, CHANNEL_STATUS)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("BallSort Bot - Shizuku")
+            .setSmallIcon(R.drawable.ic_star_notify)
+            .setColor(0xFFFFB02E.toInt())
+            .setContentTitle("BallSort Bot")
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setOngoing(true)
@@ -75,7 +76,8 @@ object Notifier {
         if (!allowed(ctx)) return
         ensureChannels(ctx)
         val n = Notification.Builder(ctx, CHANNEL_ALERT)
-            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setSmallIcon(R.drawable.ic_star_notify)
+            .setColor(0xFFFF5C7A.toInt())
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
