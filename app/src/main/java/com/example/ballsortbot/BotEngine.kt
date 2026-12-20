@@ -19,7 +19,12 @@ class BotEngine(private val ctx: Context, private val host: Host) {
 
     private enum class Res { DONE, FAILED, STOPPED, RESTART }
     private enum class Why { NONE, SCREENSHOT, BOARD, TAP, OTHER }
-    private class Look(val shotOk: Boolean, val board: Board?, val next: Pair<Int, Int>? = null)
+    private class Look(
+        val shotOk: Boolean,
+        val board: Board?,
+        val next: Pair<Int, Int>? = null,
+        val info: String = ""
+    )
 
     @Volatile var running = false
         private set
@@ -29,13 +34,21 @@ class BotEngine(private val ctx: Context, private val host: Host) {
     @Volatile private var why = Why.NONE
     @Volatile private var failMsg = ""
     @Volatile private var active: Backend? = null
+    @Volatile private var madeMoves = false
+    @Volatile private var blank = false
+    @Volatile private var lastSig = 0
+    @Volatile private var lastInfo = ""
+
+    @Volatile private var levelStart = -1
+    @Volatile private var levelTarget = -1
+    @Volatile private var levelLast = -1
+    @Volatile private var levelMisses = 0
 
     private val logBuf = StringBuilder()
     private val maxRestarts = 40
+    private val loadWaitMs = 60_000L
+    private val maxHiddenMoves = 150
 
-    // Adaptive pacing: if a tap is ever lost (the game ignores taps during animations), every later
-    // tap in a blind batch is off by one. After such a miss we verify more often and wait longer, then
-    // speed back up gradually while everything keeps working.
     private var batchCap = Int.MAX_VALUE
     private var slow = 0
     private var goodStreak = 0
@@ -55,17 +68,11 @@ class BotEngine(private val ctx: Context, private val host: Host) {
         }
     }
 
-    /** Time for the animation after a move: longer when several balls moved at once. */
     private fun moveWait(sp: Speed, mv: IntArray?): Long {
         val balls = if (mv == null) 1 else mv[2].coerceAtLeast(1)
         return sp.moveWaitMs + slow * 80L + (balls - 1) * (sp.moveWaitMs / 3)
     }
 
-    /**
-     * Wait for a move's ball animation to finish. With Shizuku the screen is watched, so we continue as
-     * soon as nothing moves any more (and wait longer than the preset if a big pour is still running).
-     * Otherwise (or if watching fails) this is the plain fixed wait.
-     */
     private fun waitForMove(sp: Speed, mv: IntArray?) {
         val full = moveWait(sp, mv)
         if (!bk().canSettle) {
@@ -73,18 +80,18 @@ class BotEngine(private val ctx: Context, private val host: Host) {
             return
         }
         val t0 = SystemClock.uptimeMillis()
-        val ok = bk().settle(full * 7 / 10, full * 2)   // never below 70% of the preset's wait
+        val ok = bk().settle(full * 7 / 10, full * 2)
         if (!ok) {
             val rest = full - (SystemClock.uptimeMillis() - t0)
             if (rest > 0) Thread.sleep(rest)
         }
     }
 
-    /** After reopening the game: carry on as soon as the board is readable instead of a fixed sleep. */
-    private fun waitForGame(maxMs: Long) {
+    private fun waitForGame(maxMs: Long, firstWaitMs: Long): Boolean {
         val sp = Speeds.get(ctx)
         val t0 = SystemClock.uptimeMillis()
-        sleepCancelable(2000L)
+        var lastNote = t0
+        sleepCancelable(firstWaitMs)
         while (!cancel && SystemClock.uptimeMillis() - t0 < maxMs) {
             val lk = look(0, sp)
             val nx = lk.next
@@ -95,11 +102,18 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                 continue
             }
             val b = lk.board
-            if (lk.shotOk && b != null && b.balanced && b.selected < 0) return
+            if (lk.shotOk && b != null && b.balanced && b.selected < 0) return true
+            val now = SystemClock.uptimeMillis()
+            if (now - lastNote >= 8000) {
+                lastNote = now
+                say("Waiting for the game to load (${(now - t0) / 1000}s)...")
+                if (lk.info.isNotEmpty()) log(lk.info)
+            }
             sleepCancelable(600)
         }
+        log("game did not become readable within ${maxMs / 1000}s")
+        return false
     }
-    private val maxHiddenMoves = 150
 
     fun logText(): String = synchronized(logBuf) { logBuf.toString() }
 
@@ -195,6 +209,123 @@ class BotEngine(private val ctx: Context, private val host: Host) {
         }
     }
 
+    private fun frameInfo(pix: IntArray, bw: Int, bh: Int): String {
+        var n = 0
+        var dark = 0
+        var colour = 0
+        var sum = 0L
+        var sig = 17
+        val step = 24
+        var y = 0
+        while (y < bh) {
+            var x = 0
+            while (x < bw) {
+                val p = pix[y * bw + x]
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                val lum = (r * 30 + g * 59 + b * 11) / 100
+                sum += lum
+                n++
+                if (lum < 14) dark++
+                val mx = maxOf(r, g, b)
+                val mn = minOf(r, g, b)
+                if (mx > 100 && (mx - mn) * 100 >= mx * 45) colour++
+                sig = sig * 31 + p
+                x += step
+            }
+            y += step
+        }
+        if (n == 0) {
+            blank = false
+            return "frame ${bw}x$bh is empty"
+        }
+        val same = sig == lastSig
+        lastSig = sig
+        blank = dark * 100 / n >= 97
+        val text = "unreadable frame ${bw}x$bh brightness=${sum / n} black=${dark * 100 / n}% " +
+            "colourful=${colour * 100 / n}% sameAsPrevious=$same"
+        lastInfo = text
+        return text
+    }
+
+    private fun levelGoalOk(limit: Int): Boolean {
+        val first = levelStart < 0
+        val lo = if (first) 1 else levelLast
+        val hi = if (first) 99999 else levelLast + 10 * (levelMisses + 1)
+        say(if (first) "Reading the level number..." else "Checking the level number...")
+        val cur = confirmLevel(lo, hi, 10)
+        if (cancel) return false
+        if (cur == null) {
+            levelMisses++
+            log("couldn't read the level number (miss $levelMisses)")
+            if (first || levelMisses >= 3) {
+                say("Couldn't read the level number - see LOG")
+                host.alert(
+                    "Couldn't read the level number",
+                    "Turn on No limit in Settings to run without a level goal, or press LOG and send it."
+                )
+                return false
+            }
+            return true
+        }
+        levelMisses = 0
+        levelLast = cur
+        if (first) {
+            levelStart = cur
+            levelTarget = cur + limit
+            say("Starting at level $cur - will stop at level $levelTarget")
+            return true
+        }
+        if (cur >= levelTarget) {
+            say("Reached level $cur - stopped after ${cur - levelStart} levels")
+            host.alert("Level goal reached", lastStatus)
+            return false
+        }
+        say("Level $cur (${cur - levelStart}/$limit done)")
+        return true
+    }
+
+    private fun confirmLevel(lo: Int, hi: Int, attempts: Int): Int? {
+        val sp = Speeds.get(ctx)
+        var prev = -1
+        for (i in 0 until attempts) {
+            if (cancel) return null
+            val lk = look(0, sp)
+            val nx = lk.next
+            if (nx != null) {
+                say("Level complete - tapping Next...")
+                bk().tap(nx.first, nx.second, sp.tapMs)
+                sleepCancelable(1800)
+                prev = -1
+                continue
+            }
+            val bmp = bk().capture(sp.shotDelayMs)
+            var v: Int? = null
+            var raw = "no frame"
+            if (bmp != null) {
+                try {
+                    val r = LevelReader.read(bmp)
+                    v = r.level
+                    raw = r.raw
+                } catch (t: Throwable) {
+                    raw = "error " + (t.message ?: t.javaClass.simpleName)
+                } finally {
+                    bmp.recycle()
+                }
+            }
+            log("level number text: " + raw.replace('\n', '/') + " -> " + (v?.toString() ?: "none"))
+            if (v != null && v >= lo && v <= hi) {
+                if (v == prev) return v
+                prev = v
+            } else {
+                prev = -1
+            }
+            sleepCancelable(700)
+        }
+        return null
+    }
+
     private fun session(dry: Boolean, auto: Boolean, kind: BackendKind) {
         var chosen: Backend? = host.backend(kind)
         var pkg: String? = chosen?.gamePackage()
@@ -238,15 +369,47 @@ class BotEngine(private val ctx: Context, private val host: Host) {
         batchCap = Int.MAX_VALUE
         slow = 0
         goodStreak = 0
+        levelStart = -1
+        levelTarget = -1
+        levelLast = -1
+        levelMisses = 0
+        val limit = if (auto && !dry) LevelLimit.active(ctx) else 0
+        if (limit > 0) log("level goal: $limit levels")
+
+        if (use.kind == BackendKind.SHIZUKU) {
+            say("Waiting for the game to load...")
+            waitForGame(90_000L, 500L)
+            if (cancel) {
+                say("Stopped")
+                return
+            }
+        }
 
         var fails = 0
         var restarts = 0
+        var reloads = 0
+        var idleRestarts = 0
+        var needCheck = true
         while (true) {
             if (cancel) break
+            if (limit > 0 && needCheck) {
+                needCheck = false
+                if (!levelGoalOk(limit)) {
+                    if (cancel) say("Stopped")
+                    return
+                }
+                if (cancel) break
+            }
             val res = playLevel(dry)
             if (dry || cancel || res == Res.STOPPED) break
             if (res == Res.RESTART) {
                 restarts++
+                idleRestarts = if (madeMoves) 0 else idleRestarts + 1
+                if (idleRestarts >= 3) {
+                    say("Couldn't make a single move on this board, 3 times in a row (see LOG)")
+                    host.alert("Gave up", lastStatus)
+                    return
+                }
                 if (restarts > maxRestarts) {
                     say("Giving up after $maxRestarts restarts (see LOG)")
                     host.alert("Restart limit reached", lastStatus)
@@ -259,8 +422,36 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                 }
                 continue
             }
+            if (res == Res.FAILED && auto && why == Why.BOARD && !madeMoves) {
+                fails++
+                if (fails == 1) {
+                    say("Can't read the board yet - giving the game time...")
+                    waitForGame(45_000L, 1000L)
+                    continue
+                }
+                reloads++
+                if (reloads > 2) {
+                    say("Board still unreadable after reopening the game twice (see LOG)")
+                    if (lastInfo.isNotEmpty()) log(lastInfo)
+                    host.alert("Can't read the board", lastStatus)
+                    return
+                }
+                val target = pkg ?: use.gamePackage()
+                if (target == null) {
+                    say("Don't know which app to restart - pick it in the BallSort app")
+                    host.alert("Can't reopen the game", lastStatus)
+                    return
+                }
+                say("Board still unreadable - reopening the game ($reloads/2)...")
+                if (!restartGame(target)) {
+                    host.alert("Couldn't reopen the game", lastStatus)
+                    return
+                }
+                waitForGame(loadWaitMs + 30_000L, 2000L)
+                fails = 1
+                continue
+            }
             if (res == Res.FAILED && auto && why == Why.BOARD && fails >= 1) {
-                // Second unreadable-board failure in a row: more retries won't help - restart the level.
                 restarts++
                 if (restarts > maxRestarts) {
                     say("Giving up after $maxRestarts restarts (see LOG)")
@@ -289,6 +480,9 @@ class BotEngine(private val ctx: Context, private val host: Host) {
             }
             fails = 0
             restarts = 0
+            reloads = 0
+            idleRestarts = 0
+            needCheck = true
             if (killAds) {
                 val target = pkg ?: use.gamePackage()
                 if (target == null) {
@@ -305,7 +499,7 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                 }
                 if (auto) {
                     say("Waiting for the game to load...")
-                    waitForGame(Config.RELAUNCH_WAIT_MS + 6000L)
+                    waitForGame(loadWaitMs, 2000L)
                 }
             } else if (auto) {
                 say("Next level soon...")
@@ -331,8 +525,6 @@ class BotEngine(private val ctx: Context, private val host: Host) {
         bk().tap(pt.first, pt.second, sp.tapMs)
         sleepCancelable(maxOf(2000L, sp.adWaitMs))
         if (cancel) return true
-        // Restarting a level shows an ad, so always close and reopen the game afterwards
-        // (independent of the KILL AD switch, which is about the end-of-level ad).
         val target = pkg ?: bk().gamePackage()
         if (target == null) {
             say("Don't know which app to restart - pick it in the BallSort app")
@@ -340,7 +532,7 @@ class BotEngine(private val ctx: Context, private val host: Host) {
         }
         if (!restartGame(target)) return false
         say("Waiting for the game to load...")
-        waitForGame(Config.RELAUNCH_WAIT_MS + 4000L)
+        waitForGame(loadWaitMs, 2000L)
         return true
     }
 
@@ -415,7 +607,6 @@ class BotEngine(private val ctx: Context, private val host: Host) {
 
     private fun look(capHint: Int, sp: Speed): Look {
         val bmp = bk().capture(sp.shotDelayMs) ?: return Look(false, null)
-        // One copy of the frame's pixels shared by both readers (a full-size frame is several MB).
         val bw = bmp.width
         val bh = bmp.height
         val pix = IntArray(bw * bh)
@@ -432,7 +623,8 @@ class BotEngine(private val ctx: Context, private val host: Host) {
         } catch (e: Exception) {
             null
         }
-        return Look(true, board, next)
+        val info = if (board == null) frameInfo(pix, bw, bh) else ""
+        return Look(true, board, next, info)
     }
 
     private fun lookStable(capHint: Int, sp: Speed, attempts: Int, waitMs: Long, tapNext: Boolean = false): Look {
@@ -462,20 +654,33 @@ class BotEngine(private val ctx: Context, private val host: Host) {
         val b = board.taps[mv[1]]
         if (!bk().tap(a.first, a.second, sp.tapMs)) return false
         Thread.sleep(sp.tapGapMs + slow * 40L)
-        return bk().tap(b.first, b.second, sp.tapMs)
+        val ok = bk().tap(b.first, b.second, sp.tapMs)
+        if (ok) madeMoves = true
+        return ok
     }
 
     private fun playLevel(dry: Boolean): Res {
+        madeMoves = false
         say("Reading board...")
         var sp = Speeds.get(ctx)
         val l0 = lookStable(0, sp, 10, 1000, !dry)
         if (!l0.shotOk) return fail(Why.SCREENSHOT, "Screenshot failed")
-        var board: Board = l0.board ?: return fail(Why.BOARD, "Can't read the board")
+        val first = l0.board
+        if (first == null) {
+            if (l0.info.isNotEmpty()) log(l0.info)
+            return fail(
+                Why.BOARD,
+                if (blank) "Can't read the board - the screen is black" else "Can't read the board"
+            )
+        }
+        var board: Board = first
         val levelCap = board.cap
         var plan: List<IntArray> = emptyList()
         var idx = 0
         var expected = ""
+        var beforeKey = ""
         var replans = 0
+        var noEffect = 0
         var focused = false
         val visited = HashSet<String>()
         var deselects = 0
@@ -522,8 +727,6 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                     continue
                 }
                 if (idx > 0 || hiddenMoves > 0 || lastDone > 0) {
-                    // We already made moves on this level and the board still won't add up (a ball is
-                    // stuck lifted or hidden, or taps got out of step). Waiting won't fix it - restart.
                     say("Board is stuck - restarting the level")
                     log("board still unbalanced mid-level (a ball is missing/hidden) - restarting")
                     return Res.RESTART
@@ -532,8 +735,6 @@ class BotEngine(private val ctx: Context, private val host: Host) {
             }
 
             if (!dry && Solver.legalMoves(board.state, board.cap, true).isEmpty()) {
-                // No legal move at all. Confirm with a fresh look first: a ball that is mid-animation
-                // can briefly look like a dead end.
                 sleepCancelable(1000)
                 val chk = look(levelCap, sp)
                 if (!chk.shotOk) return fail(Why.SCREENSHOT, "Screenshot failed")
@@ -600,6 +801,14 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                         replans++
                         log("board differs from the plan - replanning ($replans)")
                         onMiss(sp, "board differs from the plan")
+                        if (Solver.canonical(board.state) == beforeKey) {
+                            noEffect++
+                            log("the last taps changed nothing on screen ($noEffect)")
+                            focused = false
+                            if (noEffect >= 3) {
+                                return fail(Why.TAP, "Taps change nothing on the board - the game isn't reacting to taps")
+                            }
+                        }
                         if (replans > Config.MAX_REPLANS) return fail(Why.BOARD, "Lost track of the board")
                     }
                     val sol = Solver.solve(board.state, board.cap)
@@ -623,9 +832,11 @@ class BotEngine(private val ctx: Context, private val host: Host) {
                     }
                 } else {
                     replans = 0
+                    noEffect = 0
                     onGood(sp, lastDone)
                 }
 
+                beforeKey = Solver.canonical(board.state)
                 projected = board.state
                 var done = 0
                 val batch = minOf(sp.verifyEvery, batchCap)
