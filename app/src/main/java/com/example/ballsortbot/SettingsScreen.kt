@@ -18,8 +18,10 @@ class SettingsScreen(private val act: MainActivity) : ScrollView(act) {
     private val gameName = act.label("", 15.5f, Sky.TEXT, "sans-serif-medium")
     private val gameSub = act.body("")
     private val gameIcon = ImageView(act)
+    private val goalValue = act.label("", 30f, Sky.GOLD, "sans-serif-black")
     private lateinit var slider: StepSlider
     private lateinit var panelSwitch: StarSwitch
+    private lateinit var goalSwitch: StarSwitch
 
     init {
         isVerticalScrollBarEnabled = false
@@ -31,6 +33,7 @@ class SettingsScreen(private val act: MainActivity) : ScrollView(act) {
         buildMode()
         buildShizuku()
         buildSpeed()
+        buildGoal()
         buildGame()
         buildPanel()
         buildTrouble()
@@ -152,6 +155,55 @@ class SettingsScreen(private val act: MainActivity) : ScrollView(act) {
         speedBlurb.setTextColor(Sky.TEXT)
     }
 
+    private fun buildGoal() {
+        val c = act.card()
+        c.addView(act.sectionTitle("Level goal"))
+        c.addView(
+            act.body("AUTO stops by itself once the game shows this many levels past the one it started on. The bot reads the level number on screen, so a level that only looked finished never counts."),
+            lin(MATCH, WRAP).margins(0, dp(10), 0, dp(12))
+        )
+        goalValue.gravity = Gravity.CENTER
+        c.addView(goalValue, lin(MATCH, WRAP).margins(0, dp(4), 0, dp(14)))
+        val row = LinearLayout(act)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.addView(act.ghostPill("-10") { stepGoal(-10) }, lin(0, WRAP, 1f).margins(0, 0, dp(4), 0))
+        row.addView(act.ghostPill("-1") { stepGoal(-1) }, lin(0, WRAP, 1f).margins(dp(4), 0, dp(4), 0))
+        row.addView(act.ghostPill("+1") { stepGoal(1) }, lin(0, WRAP, 1f).margins(dp(4), 0, dp(4), 0))
+        row.addView(act.ghostPill("+10") { stepGoal(10) }, lin(0, WRAP, 1f).margins(dp(4), 0, 0, 0))
+        c.addView(row, lin(MATCH, WRAP))
+        val sw = LinearLayout(act)
+        sw.orientation = LinearLayout.HORIZONTAL
+        sw.gravity = Gravity.CENTER_VERTICAL
+        val col = LinearLayout(act)
+        col.orientation = LinearLayout.VERTICAL
+        col.addView(act.heading("No limit"))
+        col.addView(act.body("Keep going until you press STOP."), lin(WRAP, WRAP).margins(0, dp(3), 0, 0))
+        sw.addView(col, lin(0, WRAP, 1f).margins(0, 0, dp(12), 0))
+        goalSwitch = StarSwitch(act)
+        goalSwitch.setChecked(!LevelLimit.enabled(act), false)
+        goalSwitch.onChange = { on ->
+            LevelLimit.setEnabled(act, !on)
+            showGoal()
+        }
+        sw.addView(goalSwitch)
+        c.addView(sw, lin(MATCH, WRAP).margins(0, dp(16), 0, 0))
+        gap(c)
+        showGoal()
+    }
+
+    private fun stepGoal(d: Int) {
+        LevelLimit.setCount(act, LevelLimit.count(act) + d)
+        showGoal()
+        goalValue.pulse()
+    }
+
+    private fun showGoal() {
+        val on = LevelLimit.enabled(act)
+        val n = LevelLimit.count(act)
+        goalValue.text = if (!on) "No limit" else if (n == 1) "1 level" else "$n levels"
+        goalValue.setTextColor(if (on) Sky.GOLD else Sky.DIM)
+    }
+
     private fun buildGame() {
         val c = act.card()
         c.addView(act.sectionTitle("Game app"))
@@ -225,6 +277,8 @@ class SettingsScreen(private val act: MainActivity) : ScrollView(act) {
         syncShizukuCard(false)
         syncGame()
         panelSwitch.setChecked(BackendPrefs.panelEnabled(act), false)
+        goalSwitch.setChecked(!LevelLimit.enabled(act), false)
+        showGoal()
     }
 
     fun onShow() {
