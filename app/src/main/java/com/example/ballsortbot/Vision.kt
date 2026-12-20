@@ -120,7 +120,11 @@ object Vision {
 
         val tall = all.filter { (c, _) -> (c.y1 - c.y0) >= 0.8 * (c.x1 - c.x0) }
         if (tall.isEmpty()) return null
-        val d = median(tall.map { (c, _) -> (c.x1 - c.x0).toDouble() })
+        val colTall = found.first.filter { c -> (c.y1 - c.y0) >= 0.8 * (c.x1 - c.x0) }
+        val d = median(
+            if (colTall.size >= 3) colTall.map { c -> (c.x1 - c.x0).toDouble() }
+            else tall.map { (c, _) -> (c.x1 - c.x0).toDouble() }
+        )
 
         val balls = ArrayList<Ball>()
         for ((c, isHidden) in all) {
@@ -246,6 +250,8 @@ object Vision {
             selected = flat
         }
 
+        if (slots.sumOf { it.size } > 40) return null
+
         val taps = ArrayList<Pair<Int, Int>>()
         val raw = ArrayList<IntArray?>()
         val shape = ArrayList<Int>()
@@ -314,8 +320,6 @@ object Vision {
                 if (y - lastHitY > 6 || out.isEmpty()) {
                     out.add(Rim(y, ArrayList(xs)))
                 } else {
-                    // Same rim, next row: the rim's curved top edge is narrower than its body, so a
-                    // tube can be missed on the first row. Merge in tubes seen on the following rows.
                     val cur = out[out.size - 1].xs
                     for (nx in xs) if (cur.none { abs(it - nx) < 0.2 * d }) cur.add(nx)
                 }
@@ -336,7 +340,8 @@ object Vision {
     }
 
     private fun findComponents(pix: IntArray, bw: Int, bh: Int): Pair<List<Comp>, List<Comp>> {
-        val s = 4
+        val s = max(1, bw / 270)
+        val minArea = max(8, (320.0 * (bw / 1080.0) * (bw / 1080.0) / (s * s)).toInt())
         val w = bw / s
         val h = bh / s
         val y0 = (h * Config.BOARD_TOP).toInt()
@@ -378,7 +383,7 @@ object Vision {
             }
         }
         val cleanH = openMask(maskH, w, h, 2)
-        return Pair(blobs(maskC, w, h, y0, y1, s), blobs(cleanH, w, h, y0, y1, s))
+        return Pair(blobs(maskC, w, h, y0, y1, s, minArea), blobs(cleanH, w, h, y0, y1, s, minArea))
     }
 
     private fun openMask(mask: BooleanArray, w: Int, h: Int, r: Int): BooleanArray {
@@ -416,7 +421,7 @@ object Vision {
         return out
     }
 
-    private fun blobs(mask: BooleanArray, w: Int, h: Int, y0: Int, y1: Int, s: Int): List<Comp> {
+    private fun blobs(mask: BooleanArray, w: Int, h: Int, y0: Int, y1: Int, s: Int, minArea: Int = 20): List<Comp> {
         val seen = BooleanArray(w * h)
         val stack = IntArray(w * h)
         val comps = ArrayList<Comp>()
@@ -454,7 +459,7 @@ object Vision {
                         }
                     }
                 }
-                if (area >= 20) {
+                if (area >= minArea) {
                     comps.add(Comp(minx * s, miny * s, (maxx + 1) * s, (maxy + 1) * s))
                 }
             }
